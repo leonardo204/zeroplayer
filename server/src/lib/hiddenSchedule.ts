@@ -223,9 +223,7 @@ function parseCBS(): NowPlayingInfo {
  * 재생 직전에 푼다 — M2 에서 radio-browser 에 적힌 KBS·MBC 주소가 전부 403 이던 이유가
  * 서명이 만료된 주소를 저장해 뒀기 때문이다.
  */
-export async function resolveHiddenStream(url: string, kind: string): Promise<string | null> {
-  if (kind !== 'pls') return url
-
+async function resolvePls(url: string): Promise<string | null> {
   const body = await fetchText(url, 12_000)
   if (!body) return null
 
@@ -238,6 +236,128 @@ export async function resolveHiddenStream(url: string, kind: string): Promise<st
 
   // 평문 HTTP 는 기기에서 안 열린다. https 를 먼저 고르고 없으면 첫 줄을 준다.
   return files.find((value) => value.startsWith('https://')) ?? files[0]
+}
+
+/**
+ * 방송사가 직접 주소를 내주는 곳. `.pls` 를 만드는 서버(serpent0)는 우리 것이 아니라 언제든 멈춘다.
+ * 실제로 2026-11-20 부터 MBC 두 파일만 갱신이 멈춰, 만료된 서명 주소를 열흘 동안 200 으로 내줬다
+ * (MBC 는 그 주소에 400 TCP_DENIED). 2026-11-30 실측한 응답 모양:
+ *  - MBC: 본문이 서명된 m3u8 주소 한 줄. 발급받은 IP 에 묶이지 않는다(다른 IP 에서 200).
+ *  - KBS: JSON 의 channel_item[] 중 media_type 이 radio 인 것의 service_url.
+ *  - SBS: 본문이 토큰 붙은 m3u8 주소 한 줄.
+ */
+type OfficialSource = { broadcaster: 'mbc' | 'kbs' | 'sbs'; key: string }
+const OFFICIAL: Record<string, OfficialSource> = {
+  'kr:mbc-standardfm': { broadcaster: 'mbc', key: 'sfm' },
+  'kr:mbc-fm4u': { broadcaster: 'mbc', key: 'mfm' },
+  'kr:kbs-1radio': { broadcaster: 'kbs', key: '21' },
+  'kr:kbs-happyfm': { broadcaster: 'kbs', key: '22' },
+  'kr:kbs-classicfm': { broadcaster: 'kbs', key: '24' },
+  'kr:kbs-coolfm': { broadcaster: 'kbs', key: '25' },
+  'kr:sbs-lovefm': { broadcaster: 'sbs', key: 'lovepc/lovefm' },
+  'kr:sbs-powerfm': { broadcaster: 'sbs', key: 'powerpc/powerfm' },
+}
+
+async function fetchOfficial(url: string, referer: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, {
+      headers: { 'user-agent': UA, accept: '*/*', referer },
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!response.ok) return null
+    return await response.text()
+  } catch {
+    return null
+  }
+}
+
+async function resolveOfficial(source: OfficialSource): Promise<string | null> {
+  if (source.broadcaster === 'kbs') {
+    const body = await fetchOfficial(
+      `https://cfpwwwapi.kbs.co.kr/api/v1/landing/live/channel_code/${source.key}`,
+      'https://onair.kbs.co.kr/',
+    )
+    if (!body) return null
+    try {
+      const items = (JSON.parse(body) as { channel_item?: Array<{ media_type?: string; service_url?: string }> })
+        .channel_item ?? []
+      const pick = items.find((item) => item.media_type === 'radio') ?? items[0]
+      const url = pick?.service_url?.trim() ?? ''
+      return url.startsWith('https://') ? url : null
+    } catch {
+      return null
+    }
+  }
+
+  const body = source.broadcaster === 'mbc'
+    ? await fetchOfficial(
+        `https://sminiplay.imbc.com/aacplay.ashx?agent=webapp&channel=${source.key}`,
+        'https://mini.imbc.com/',
+      )
+    : await fetchOfficial(
+        `https://apis.sbs.co.kr/play-api/1.0/livestream/${source.key}?protocol=hls&ssl=Y`,
+        'https://www.sbs.co.kr/',
+      )
+  // 실패하면 HTML 오류 페이지가 200 으로 오기도 한다(MBC agent=ios). 주소 한 줄일 때만 받는다.
+  const url = body?.trim() ?? ''
+  return /^https:\/\/\S+$/.test(url) ? url : null
+}
+
+/** 받은 주소가 실제로 열리는지. 만료된 서명은 여기서만 드러난다. */
+async function opens(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, {
+      headers: { 'user-agent': UA, accept: '*/*' },
+      signal: AbortSignal.timeout(5_000),
+    })
+    await response.body?.cancel()
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+export interface ResolvedStream {
+  url: string | null
+  /** 어디서 받은 주소인가 */
+  source: 'direct' | 'pls' | 'official' | null
+  /** 서버에서 열어 봤을 때 열렸는가. 열어 보지 않았으면 null */
+  verified: boolean | null
+}
+
+/**
+ * 재생 직전에 주소를 푼다. 받는 곳이 둘(`.pls`, 방송사 공식 발급)이면 차례로 받아
+ * **열리는 것**을 준다. `.pls` 가 200 으로 죽은 주소를 내주는 경우가 있어 받기만 해서는 모른다.
+ *
+ * 순서: MBC 는 공식 발급이 먼저다(`.pls` 가 멈춘 전력). KBS·SBS 는 `.pls` 가 먼저고 공식 발급이 예비다.
+ * 둘 다 서버에서 안 열리면 먼저 받은 주소를 그대로 준다. 방송사가 서버 IP 만 막은 것일 수 있어,
+ * 여기서 502 를 내면 기기에서는 열렸을 재생까지 막게 된다.
+ */
+export async function resolveHiddenStreamDetailed(id: string, url: string, kind: string): Promise<ResolvedStream> {
+  if (kind !== 'pls') return { url, source: 'direct', verified: null }
+
+  const official = OFFICIAL[id]
+  const steps: Array<{ source: 'pls' | 'official'; run: () => Promise<string | null> }> = [
+    { source: 'pls', run: () => resolvePls(url) },
+  ]
+  if (official) {
+    const step = { source: 'official' as const, run: () => resolveOfficial(official) }
+    if (official.broadcaster === 'mbc') steps.unshift(step)
+    else steps.push(step)
+  }
+
+  let first: ResolvedStream | null = null
+  for (const step of steps) {
+    const found = await step.run()
+    if (!found) continue
+    if (await opens(found)) return { url: found, source: step.source, verified: true }
+    first ??= { url: found, source: step.source, verified: false }
+  }
+  return first ?? { url: null, source: null, verified: null }
+}
+
+export async function resolveHiddenStream(id: string, url: string, kind: string): Promise<string | null> {
+  return (await resolveHiddenStreamDetailed(id, url, kind)).url
 }
 
 // ─────────────────────────────────────────────────────────── 캐시와 진입점

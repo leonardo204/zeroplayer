@@ -108,7 +108,7 @@ export async function getHiddenStream(env: Env, request: Request, id: string): P
   ).bind(id).first<{ stream_url: string; stream_kind: string }>()
   if (!row) return fail(404, 'not_found', '그런 채널이 없다.')
 
-  const resolved = await resolveHiddenStream(row.stream_url, row.stream_kind)
+  const resolved = await resolveHiddenStream(id, row.stream_url, row.stream_kind)
   if (!resolved) return fail(502, 'stream_unavailable', '지금 이 채널의 주소를 받지 못했다.')
 
   // 공개 방송국의 `/stream` 과 같은 모양으로 준다. 앱의 재생 코드는 종류를 구분하지 않는다.

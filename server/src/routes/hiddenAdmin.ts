@@ -1,5 +1,6 @@
 import type { Env } from '../types'
 import { fail, json, nowISO } from '../lib/http'
+import { resolveHiddenStreamDetailed } from '../lib/hiddenSchedule'
 
 /**
  * 지상파 채널 관리 — 대시보드가 화면에서 고칠 수 있게 연 경로.
@@ -139,12 +140,20 @@ export async function probeChannelAdmin(env: Env, id: string): Promise<Response>
       signal: AbortSignal.timeout(10_000),
     })
     const head = (await res.text()).slice(0, 200)
+    const ms = Date.now() - started
+    // 앱이 실제로 받는 주소. 어디서 받았고(pls·official) 서버에서 열렸는지까지 준다.
+    const resolved = await resolveHiddenStreamDetailed(id, row.stream_url, row.stream_kind)
     return json({
       url: row.stream_url,
       kind: row.stream_kind,
       status: res.status,
-      ms: Date.now() - started,
+      ms,
       head,
+      resolved: {
+        source: resolved.source,
+        verified: resolved.verified,
+        host: resolved.url ? new URL(resolved.url).host : null,
+      },
     })
   } catch (error) {
     return json({ url: row.stream_url, kind: row.stream_kind, error: String(error), ms: Date.now() - started })
