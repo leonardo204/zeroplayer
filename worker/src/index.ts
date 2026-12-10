@@ -177,9 +177,9 @@ ${body}
 function llms(): string {
 	return `# ${APP_NAME}
 
-> 아이폰·아이패드용 인터넷 라디오·팟캐스트 플레이어. 무엇을 들을지 고르는 대신
-> 지금 무엇을 하는지(취침·운전·공부·작업·기상)를 고르면, 그 상황과 지금 시각에 맞는
-> 방송이 바로 재생되고 정해 둔 시간이 지나면 소리가 서서히 줄며 꺼진다.
+> 아이폰·아이패드용 인터넷 라디오·팟캐스트 플레이어입니다. 무엇을 들을지 고르지 않고
+> 지금 하는 일(취침·운전·공부·작업·기상)만 고르면, 그 상황과 지금 시각에 맞는 방송이
+> 바로 재생되고 정해 둔 시간이 지나면 소리가 서서히 작아지며 꺼집니다.
 > An internet radio and podcast player for iPhone and iPad. Instead of choosing what to
 > listen to, you choose what you are doing — sleep, driving, study, work, waking up — and
 > a station that fits that situation and the current hour starts playing, then fades out
